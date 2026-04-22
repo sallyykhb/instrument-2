@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mood Fabric Generator - Hand Piano</title>
+  <style>
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      overflow: hidden;
+      background: radial-gradient(circle at center, #1a1a22 0%, #08080c 65%, #030304 100%);
+      font-family: Arial, sans-serif;
+      color: white;
+    }
+
+    canvas { display: block; }
+    video { display: none; }
+
+    #panel {
+      position: fixed;
+      top: 0;
+      right: 0;
+      width: 290px;
+      height: 100vh;
+      padding: 22px;
+      background: rgba(8, 8, 12, 0.62);
+      backdrop-filter: blur(14px);
+      border-left: 1px solid rgba(255,255,255,0.08);
+      z-index: 10;
+    }
+
+    h2 {
+      margin: 0 0 8px;
+      font-size: 24px;
+      font-weight: 700;
+    }
+
+    p {
+      margin: 0 0 18px;
+      font-size: 13px;
+      line-height: 1.5;
+      opacity: 0.85;
+    }
+
+    label {
+      display: block;
+      margin-top: 14px;
+      margin-bottom: 6px;
+      font-size: 13px;
+      opacity: 0.95;
+    }
+
+    input, select, button {
+      width: 100%;
+      margin-bottom: 10px;
+    }
+
+    input[type="range"],
+    input[type="color"],
+    select,
+    button {
+      cursor: pointer;
+    }
+
+    input[type="range"] { accent-color: white; }
+
+    select, button {
+      border: none;
+      border-radius: 12px;
+      padding: 12px;
+      font-size: 14px;
+    }
+
+    select {
+      background: rgba(255,255,255,0.92);
+      color: #111;
+    }
+
+    button {
+      margin-top: 8px;
+      background: white;
+      color: #111;
+      font-weight: 700;
+    }
+
+    .small {
+      font-size: 12px;
+      opacity: 0.72;
+      margin-top: 8px;
+      line-height: 1.4;
+    }
+
+    #status {
+      margin-top: 10px;
+      font-size: 12px;
+      opacity: 0.85;
+      line-height: 1.5;
+    }
+  </style>
+</head>
+<body>
+  <video id="video" playsinline autoplay muted></video>
+  <canvas id="canvas"></canvas>
+
+  <div id="panel">
+    <h2>Mood Fabric</h2>
+    <p>
+      Allow camera access, then move your hand to shape the fabric and trigger
+      soft piano notes with movement.
+    </p>
+
+    <label for="color">Fabric Color</label>
+    <input type="color" id="color" value="#d98cff" />
+
+    <label for="intensity">Wave Intensity</label>
+    <input type="range" id="intensity" min="10" max="120" value="42" />
+
+    <label for="speed">Flow Speed</label>
+    <input type="range" id="speed" min="0.001" max="0.03" step="0.001" value="0.010" />
+
+    <label for="style">Visual Style</label>
+    <select id="style">
+      <option value="lines">Silk Lines</option>
+      <option value="dots">Beaded Texture</option>
+    </select>
+
+    <button id="startBtn">Start Camera + Piano</button>
+
+    <div id="status">Waiting to start...</div>
+    <div class="small">
+      Move your hand left/right to change pitch. Faster movement triggers more notes.
+    </div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+  <script src="https://unpkg.com/tone@14.7.77/build/Tone.js"></script>
+
+  <script>
+    const canvas = document.getElementById("canvas");
+    const ctx = canvas.getContext("2d");
+    const video = document.getElementById("video");
+
+    const colorInput = document.getElementById("color");
+    const intensityInput = document.getElementById("intensity");
+    const speedInput = document.getElementById("speed");
+    const styleInput = document.getElementById("style");
+    const startBtn = document.getElementById("startBtn");
+    const statusEl = document.getElementById("status");
+
+    let width = canvas.width = window.innerWidth;
+    let height = canvas.height = window.innerHeight;
+
+    let time = 0;
+    let pulse = 0;
+
+    let handX = width * 0.35;
+    let handY = height * 0.5;
+    let targetHandX = handX;
+    let targetHandY = handY;
+
+    let lastHandX = handX;
+    let lastHandY = handY;
+    let handSpeed = 0;
+    let handDetected = false;
+
+    let cameraStarted = false;
+    let mpCamera = null;
+    let pianoReady = false;
+    let lastTriggered = 0;
+    let ambientStarted = false;
+
+    let ambientSynth, reverb, lowPad;
+
+    const piano = new Tone.Sampler({
+      urls: {
+        A1: "A1.mp3",
+        C2: "C2.mp3",
+        "D#2": "Ds2.mp3",
+        "F#2": "Fs2.mp3",
+        A2: "A2.mp3",
+        C3: "C3.mp3",
+        "D#3": "Ds3.mp3",
+        "F#3": "Fs3.mp3",
+        A3: "A3.mp3",
+        C4: "C4.mp3",
+        "D#4": "Ds4.mp3",
+        "F#4": "Fs4.mp3",
+        A4: "A4.mp3",
+        C5: "C5.mp3",
+        "D#5": "Ds5.mp3",
+        "F#5": "Fs5.mp3",
+        A5: "A5.mp3",
+        C6: "C6.mp3",
+        "D#6": "Ds6.mp3",
+        "F#6": "Fs6.mp3",
+        A6: "A6.mp3",
+        C7: "C7.mp3",
+        "D#7": "Ds7.mp3",
+        "F#7": "Fs7.mp3",
+        A7: "A7.mp3",
+        C8: "C8.mp3"
+      },
+      release: 1.8,
+      baseUrl: "https://tonejs.github.io/audio/salamander/"
+    }).toDestination();
+
+    function setStatus(message) {
+      statusEl.textContent = message;
+    }
+
+    function hexToRgb(hex) {
+      const value = hex.replace("#", "");
+      const bigint = parseInt(value, 16);
+      return {
+        r: (bigint >> 16) & 255,
+        g: (bigint >> 8) & 255,
+        b: bigint & 255
+      };
+    }
+
+    async function initAudio() {
+      if (pianoReady) return;
+
+      await Tone.start();
+
+      reverb = new Tone.Reverb({
+        decay: 4,
+        wet: 0.35
+      }).toDestination();
+
+      ambientSynth = new Tone.PolySynth(Tone.Synth, {
+        oscillator: { type: "sine" },
+        envelope: {
+          attack: 2,
+          decay: 1,
+          sustain: 0.3,
+          release: 4
+        }
+      }).connect(reverb);
+
+      lowPad = new Tone.PolySynth(Tone.Synth, {
+        oscillator: { type: "triangle" },
+        envelope: {
+          attack: 3,
+          decay: 1,
+          sustain: 0.2,
+          release: 5
+        }
+      }).connect(reverb);
+
+      await Tone.loaded();
+      pianoReady = true;
+    }
+
+    function startAmbientPad() {
+      if (ambientStarted) return;
+      ambientStarted = true;
+
+      const now = Tone.now();
+      lowPad.triggerAttack(["C3", "G3"], now, 0.08);
+      ambientSynth.triggerAttack(["E4", "A4"], now + 0.2, 0.04);
+    }
+
+    function updateAmbientFromHand() {
+      if (!ambientStarted) return;
+
+      const xRatio = Math.max(0, Math.min(1, handX / width));
+      const yRatio = Math.max(0, Math.min(1, handY / height));
+
+      const vol = -26 + handSpeed * 0.35;
+      lowPad.volume.rampTo(Math.min(-12, vol), 0.2);
+      ambientSynth.volume.rampTo(-24 + (1 - yRatio) * 6, 0.2);
+    }
+
+    function getNoteFromX(x) {
+      const notes = ["C4", "D4", "E4", "G4", "A4", "C5", "D5", "E5", "G5", "A5"];
+      const index = Math.max(0, Math.min(notes.length - 1, Math.floor((x / width) * notes.length)));
+      return notes[index];
+    }
+
+    function triggerPianoFromMovement() {
+      if (!pianoReady || !handDetected) return;
+
+      const now = performance.now();
+      const interval = Math.max(120, 420 - handSpeed * 8);
+
+      if (now - lastTriggered < interval) return;
+      if (handSpeed < 6) return;
+
+      const note = getNoteFromX(handX);
+      const velocity = Math.min(0.95, 0.35 + handSpeed * 0.02);
+
+      piano.triggerAttackRelease(note, "8n", undefined, velocity);
+
+      if (handSpeed > 16) {
+        const highNote = getNoteFromX(Math.min(width, handX + 120));
+        piano.triggerAttackRelease(highNote, "16n", Tone.now() + 0.08, 0.45);
+      }
+
+      pulse = Math.min(85, pulse + handSpeed * 0.2);
+      lastTriggered = now;
+    }
+
+    window.addEventListener("resize", () => {
+      width = canvas.width = window.innerWidth;
+      height = canvas.height = window.innerHeight;
+    });
+
+    const hands = new Hands({
+      locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+    });
+
+    hands.setOptions({
+      maxNumHands: 1,
+      modelComplexity: 1,
+      minDetectionConfidence: 0.6,
+      minTrackingConfidence: 0.6
+    });
+
+    hands.onResults((results) => {
+      if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+        const landmarks = results.multiHandLandmarks[0];
+        const palm = landmarks[9];
+
+        targetHandX = palm.x * width;
+        targetHandY = palm.y * height;
+
+        const dx = targetHandX - lastHandX;
+        const dy = targetHandY - lastHandY;
+        handSpeed = Math.sqrt(dx * dx + dy * dy);
+
+        lastHandX = targetHandX;
+        lastHandY = targetHandY;
+        handDetected = true;
+
+        updateAmbientFromHand();
+        triggerPianoFromMovement();
+
+        setStatus("Hand detected — move to play piano.");
+      } else {
+        handDetected = false;
+        handSpeed *= 0.9;
+        setStatus("No hand detected — show your hand to the camera.");
+      }
+    });
+
+    async function startCameraAndSound() {
+      if (cameraStarted) return;
+
+      try {
+        await initAudio();
+        startAmbientPad();
+
+        mpCamera = new Camera(video, {
+          onFrame: async () => {
+            await hands.send({ image: video });
+          },
+          width: 640,
+          height: 480
+        });
+
+        mpCamera.start();
+        cameraStarted = true;
+        setStatus("Camera started. Show your hand to the camera.");
+        startBtn.textContent = "Camera Running";
+        startBtn.disabled = true;
+      } catch (error) {
+        console.error(error);
+        setStatus("Camera or audio failed. Allow permissions and refresh.");
+      }
+    }
+
+    startBtn.addEventListener("click", startCameraAndSound);
+
+    function drawFabric() {
+      ctx.clearRect(0, 0, width, height);
+
+      handX += (targetHandX - handX) * 0.14;
+      handY += (targetHandY - handY) * 0.14;
+
+      const amp = parseFloat(intensityInput.value);
+      const speed = parseFloat(speedInput.value);
+      const style = styleInput.value;
+
+      const rgb = hexToRgb(colorInput.value);
+      const strokeMain = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.72)`;
+      const glowSoft = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.22)`;
+      const fillSoft = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.9)`;
+
+      const spacing = 14;
+
+      for (let y = 0; y < height; y += spacing) {
+        if (style === "lines") ctx.beginPath();
+
+        for (let x = 0; x < width; x += spacing) {
+          const dx = x - handX;
+          const dy = y - handY;
+          const dist = Math.sqrt(dx * dx + dy * dy);
+
+          const influence = handDetected ? Math.max(0, 220 - dist) / 220 : 0;
+          const swirl = Math.sin(dist * 0.05 - time * 2.2) * influence * 58;
+          const pullY = -dy * influence * 0.14;
+          const pullX = -dx * influence * 0.08;
+
+          const baseWave =
+            Math.sin(x * 0.012 + time * 1.4) * amp +
+            Math.cos(y * 0.015 + time * 1.2) * amp * 0.72;
+
+          const finalY = y + baseWave + swirl + pullY + pulse * influence;
+          const finalX = x + pullX + Math.cos(dist * 0.03 - time) * influence * 10;
+
+          if (style === "lines") {
+            if (x === 0) ctx.moveTo(finalX, finalY);
+            else ctx.lineTo(finalX, finalY);
+          } else {
+            ctx.fillStyle = fillSoft;
+            ctx.beginPath();
+            ctx.arc(finalX, finalY, 1.8 + influence * 1.5, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+
+        if (style === "lines") {
+          ctx.strokeStyle = glowSoft;
+          ctx.lineWidth = 4;
+          ctx.stroke();
+
+          ctx.strokeStyle = strokeMain;
+          ctx.lineWidth = 1.1;
+          ctx.stroke();
+        }
+      }
+
+      if (handDetected) {
+        ctx.beginPath();
+        ctx.arc(handX, handY, 10 + Math.min(16, handSpeed * 0.2), 0, Math.PI * 2);
+        ctx.fillStyle = glowSoft;
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.arc(handX, handY, 4, 0, Math.PI * 2);
+        ctx.fillStyle = strokeMain;
+        ctx.fill();
+      }
+
+      pulse *= 0.92;
+      time += speed;
+
+      requestAnimationFrame(drawFabric);
+    }
+
+    drawFabric();
+  </script>
+</body>
+</html>
